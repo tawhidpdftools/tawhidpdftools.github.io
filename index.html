@@ -329,6 +329,62 @@ speechRate.addEventListener('input',function(){var rate=Number(speechRate.value)
 editText.addEventListener('click',function(){stopSpeech(true);recognizedText.hidden=false;recognizedText.focus();voiceStatus.textContent='Edit the text, then generate the audio again.';});
 recognizedText.addEventListener('input',function(){if(audioTracks.length){stopSpeech(true);voiceStatus.textContent='Text changed. Generate the audio again to read the updated text.';}});
 dlg.addEventListener('close',function(){stopSpeech(true);});
+async function copyRecognizedText(){
+  var text=recognizedText&&recognizedText.value?recognizedText.value:'';
+  if(!text.trim()){
+    status.textContent='There is no text to copy yet.';
+    status.className='status error';
+    return;
+  }
+
+  var copied=false;
+  if(navigator.clipboard&&typeof navigator.clipboard.writeText==='function'){
+    try{
+      await navigator.clipboard.writeText(text);
+      copied=true;
+    }catch(_){
+      copied=false;
+    }
+  }
+
+  if(!copied){
+    var temp=document.createElement('textarea');
+    temp.value=text;
+    temp.setAttribute('readonly','');
+    temp.setAttribute('aria-hidden','true');
+    temp.style.position='fixed';
+    temp.style.top='0';
+    temp.style.left='-10000px';
+    temp.style.width='2px';
+    temp.style.height='2px';
+    temp.style.padding='0';
+    temp.style.border='0';
+    temp.style.opacity='0';
+    temp.style.fontSize='16px';
+    document.body.appendChild(temp);
+    try{
+      temp.focus();
+      temp.select();
+      temp.setSelectionRange(0,temp.value.length);
+      copied=!!document.execCommand('copy');
+    }catch(_){
+      copied=false;
+    }finally{
+      temp.remove();
+    }
+  }
+
+  if(copied){
+    status.textContent='Text copied successfully.';
+    status.className='status success';
+    copyText.textContent='✓ Copied';
+    setTimeout(function(){copyText.textContent='Copy Text';},1800);
+  }else{
+    status.textContent='Copy was blocked by the browser. Please allow clipboard access and try again.';
+    status.className='status error';
+  }
+}
+copyText.addEventListener('click',copyRecognizedText);
 function error(m){status.textContent=m;status.className='status error';run.disabled=false;run.textContent=cfg[active]?.action||'Process PDF';}
 })();
 </script>
