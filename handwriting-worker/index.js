@@ -525,11 +525,14 @@ export default {
         "Strict rules:",
         "1. Transcribe only what is actually visible. Do not add, remove, translate, summarize, explain, paraphrase, spell-correct, or modernize anything.",
         "2. Preserve the original language, words, spelling, numerals, punctuation, headings, numbering, bullets, paragraph breaks, and line order as closely as possible.",
-        "3. Preserve Arabic script and its right-to-left writing; do not transliterate Arabic.",
-        "4. Keep Bengali and English words in their original scripts. Do not translate between languages.",
-        "5. If a word or short section truly cannot be read, write [অস্পষ্ট] at that location rather than guessing.",
-        "6. Do not describe the image and do not add a preface or conclusion. Return only the transcription.",
-        "7. For PDFs, transcribe every page in order and put a clear page separator such as ===== পৃষ্ঠা ২ ===== between pages.",
+        "3. If the content is poetry, verse, a song, ghazal, naat, or another line-based composition, keep every visible verse line on its own separate line. Never join consecutive verse lines into a single paragraph.",
+        "4. Preserve blank lines and spacing between stanzas or separately arranged sections. Do not merge separate stanzas.",
+        "5. For prose, preserve the original paragraph structure and sentence flow. Do not create a new paragraph just because one paragraph wraps onto another visual line in the image.",
+        "6. Preserve Arabic script and its right-to-left writing; do not transliterate Arabic.",
+        "7. Keep Bengali and English words in their original scripts. Do not translate between languages.",
+        "8. If a word or short section truly cannot be read, write [অস্পষ্ট] at that location rather than guessing.",
+        "9. Do not describe the image and do not add a preface or conclusion. Return only the transcription.",
+        "10. For PDFs, transcribe every page in order and put a clear page separator such as ===== পৃষ্ঠা ২ ===== between pages.",
         "Output should be clean, editable text while retaining the visible structure."
       ].join("\n");
 
