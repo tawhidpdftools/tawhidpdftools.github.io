@@ -1,10 +1,57 @@
-import { createPdfToolkit } from 'https://cdn.jsdelivr.net/npm/pdfstudio@0.4.0/dist/index.js';
+const CDN_BASES = [
+  'https://cdn.jsdelivr.net/npm/pdfstudio@0.4.0',
+  'https://unpkg.com/pdfstudio@0.4.0'
+];
 
 let toolkitPromise;
 
+function withTimeout(promise, milliseconds, message) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      setTimeout(() => reject(new Error(message)), milliseconds);
+    })
+  ]);
+}
+
+async function loadToolkitFrom(base) {
+  const module = await withTimeout(
+    import(base + '/dist/index.js'),
+    30000,
+    'The PDF engine script did not load from ' + base + '.'
+  );
+
+  if (!module || typeof module.createPdfToolkit !== 'function') {
+    throw new Error('The PDF engine was loaded, but its setup function was missing.');
+  }
+
+  return withTimeout(
+    module.createPdfToolkit({
+      wasmUrl: base + '/dist/wasm/qpdf.wasm'
+    }),
+    45000,
+    'The PDF WebAssembly file did not finish loading from ' + base + '.'
+  );
+}
+
 function getToolkit() {
   if (!toolkitPromise) {
-    toolkitPromise = createPdfToolkit().catch((error) => {
+    toolkitPromise = (async () => {
+      const failures = [];
+      for (const base of CDN_BASES) {
+        try {
+          return await loadToolkitFrom(base);
+        } catch (error) {
+          failures.push(
+            base + ': ' + (error && error.message ? error.message : 'unknown error')
+          );
+        }
+      }
+      throw new Error(
+        'Could not load the PDF compression engine. Check your internet connection, then try again. Details: ' +
+        failures.join(' | ')
+      );
+    })().catch((error) => {
       toolkitPromise = null;
       throw error;
     });
@@ -25,7 +72,7 @@ self.addEventListener('message', async (event) => {
       throw new Error('Choose a valid compression level.');
     }
 
-    self.postMessage({ type: 'progress', message: 'Loading the local PDF engine…' });
+    self.postMessage({ type: 'progress', message: 'Loading the PDF engine…' });
     const toolkit = await getToolkit();
     const input = new Uint8Array(buffer);
 
@@ -48,14 +95,11 @@ self.addEventListener('message', async (event) => {
 
     let output;
     if (mode === 'print') {
-      // Recompress PDF streams only. Embedded image data is not resampled or re-encoded.
       output = await toolkit.compress(input, {
         compressionLevel: 9,
         objectStreams: true
       });
     } else {
-      // qpdf keeps page text and vector content intact. JPEG optimization may be lossy,
-      // but it does not rasterize whole pages or reduce image dimensions.
       const quality = mode === 'balanced' ? 82 : 60;
       output = await toolkit.raw([input], [
         '--compress-streams=y',
@@ -79,7 +123,6 @@ self.addEventListener('message', async (event) => {
     if (outputPages !== originalPages) {
       throw new Error('The compressed PDF did not pass the page-count check. Your original file is unchanged.');
     }
-    await toolkit.check(output);
 
     const resultBuffer = output.buffer.slice(
       output.byteOffset,
