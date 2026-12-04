@@ -1,147 +1,162 @@
-const CDN_BASES = [
-  'https://cdn.jsdelivr.net/npm/pdfstudio@0.4.0',
-  'https://unpkg.com/pdfstudio@0.4.0'
-];
+/*
+ * Tawhid's PDF Tools — Ghostscript WebAssembly compression worker
+ *
+ * Ghostscript WASM engine source:
+ * https://github.com/palpfiction/pdf-compressor
+ * Original integration based on:
+ * https://github.com/laurentmmeyer/ghostscript-pdf-compress.wasm
+ *
+ * Ghostscript is licensed under AGPL-3.0. See LICENSE-Ghostscript.txt
+ * and THIRD-PARTY-NOTICES.md in this repository.
+ *
+ * PDF data is processed locally in this worker. The WASM engine binary
+ * is fetched from a pinned jsDelivr URL; the user's PDF is never uploaded.
+ */
 
-let toolkitPromise;
+const GS_WASM_URL = 'https://cdn.jsdelivr.net/gh/palpfiction/pdf-compressor@4dc0783ab6b0ddd7e42a3a195a1d2dd5463aed2d/gs-worker.wasm';
+let finished = false;
+let inputBuffer = null;
+let mode = 'balanced';
+let startedAt = Date.now();
+let engineLogs = [];
 
-function withTimeout(promise, milliseconds, message) {
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => {
-      setTimeout(() => reject(new Error(message)), milliseconds);
-    })
-  ]);
+function postProgress(message) {
+  self.postMessage({ type: 'progress', message });
 }
 
-async function loadToolkitFrom(base) {
-  const module = await withTimeout(
-    import(base + '/dist/index.js'),
-    30000,
-    'The PDF engine script did not load from ' + base + '.'
-  );
+function fail(message) {
+  if (finished) return;
+  finished = true;
+  self.postMessage({
+    type: 'error',
+    message: message || 'Ghostscript could not compress this PDF. The original file is unchanged.'
+  });
+}
 
-  if (!module || typeof module.createPdfToolkit !== 'function') {
-    throw new Error('The PDF engine was loaded, but its setup function was missing.');
+function validPdfHeader(bytes) {
+  const head = new TextDecoder('latin1').decode(bytes.subarray(0, 1024));
+  return head.includes('%PDF-');
+}
+
+function compressionArgs(selectedMode) {
+  const preset = selectedMode === 'print' ? '/prepress'
+    : selectedMode === 'smallest' ? '/screen'
+    : '/ebook';
+
+  const args = [
+    '-dSAFER',
+    '-sDEVICE=pdfwrite',
+    '-dCompatibilityLevel=1.4',
+    '-dPDFSETTINGS=' + preset,
+    '-dNOPAUSE',
+    '-dQUIET',
+    '-dBATCH',
+    '-dDetectDuplicateImages=true',
+    '-dCompressFonts=true',
+    '-dSubsetFonts=true',
+    '-dNoOutputFonts=false',
+    '-dPreserveAnnots=true'
+  ];
+
+  if (selectedMode === 'print') {
+    // Do not intentionally downsample image pixels in the high-quality preset.
+    args.push(
+      '-dDownsampleColorImages=false',
+      '-dDownsampleGrayImages=false',
+      '-dDownsampleMonoImages=false',
+      '-dPassThroughJPEGImages=true'
+    );
   }
 
-  return withTimeout(
-    module.createPdfToolkit({
-      wasmUrl: base + '/dist/wasm/qpdf.wasm'
-    }),
-    45000,
-    'The PDF WebAssembly file did not finish loading from ' + base + '.'
-  );
+  args.push('-sOutputFile=output.pdf', 'input.pdf');
+  return args;
 }
 
-function getToolkit() {
-  if (!toolkitPromise) {
-    toolkitPromise = (async () => {
-      const failures = [];
-      for (const base of CDN_BASES) {
-        try {
-          return await loadToolkitFrom(base);
-        } catch (error) {
-          failures.push(
-            base + ': ' + (error && error.message ? error.message : 'unknown error')
-          );
-        }
-      }
-      throw new Error(
-        'Could not load the PDF compression engine. Check your internet connection, then try again. Details: ' +
-        failures.join(' | ')
-      );
-    })().catch((error) => {
-      toolkitPromise = null;
-      throw error;
-    });
+function onGhostscriptFinished() {
+  if (finished) return;
+  try {
+    postProgress('Checking the compressed PDF…');
+    const output = self.Module.FS.readFile('output.pdf');
+    if (!(output instanceof Uint8Array) || output.length < 8 || !validPdfHeader(output)) {
+      fail('Ghostscript did not produce a readable PDF. Your original file is unchanged.');
+      return;
+    }
+
+    // Copy to a standalone transferable buffer before terminating the worker.
+    const result = output.slice();
+    finished = true;
+    self.postMessage({
+      type: 'complete',
+      buffer: result.buffer,
+      originalSize: inputBuffer.byteLength,
+      compressedSize: result.byteLength,
+      pageCount: null,
+      elapsedMs: Date.now() - startedAt,
+      engine: 'Ghostscript WebAssembly'
+    }, [result.buffer]);
+  } catch (error) {
+    fail('The compressed PDF could not be read: ' + (error && error.message ? error.message : String(error)));
   }
-  return toolkitPromise;
 }
 
-self.addEventListener('message', async (event) => {
+self.addEventListener('message', async function(event) {
+  if (finished) return;
   const data = event.data || {};
-  const buffer = data.buffer;
-  const mode = data.mode;
+  inputBuffer = data.buffer;
+  mode = data.mode || 'balanced';
+  startedAt = Date.now();
 
   try {
-    if (!(buffer instanceof ArrayBuffer) || buffer.byteLength === 0) {
+    if (!(inputBuffer instanceof ArrayBuffer) || inputBuffer.byteLength === 0) {
       throw new Error('The selected PDF could not be read. Please choose it again.');
     }
     if (!['print', 'balanced', 'smallest'].includes(mode)) {
       throw new Error('Choose a valid compression level.');
     }
-
-    self.postMessage({ type: 'progress', message: 'Loading the PDF engine…' });
-    const toolkit = await getToolkit();
-    const input = new Uint8Array(buffer);
-
-    self.postMessage({ type: 'progress', message: 'Checking the PDF…' });
-    if (await toolkit.requiresPassword(input)) {
-      throw new Error('This PDF requires a password. Remove its password protection first, then try again.');
+    if (!validPdfHeader(new Uint8Array(inputBuffer))) {
+      throw new Error('This file does not appear to be a valid PDF.');
     }
 
-    const originalPages = await toolkit.pageCount(input);
-    if (!Number.isInteger(originalPages) || originalPages < 1) {
-      throw new Error('The PDF does not contain any readable pages.');
-    }
+    postProgress('Loading Ghostscript compression engine…');
+    const response = await fetch(GS_WASM_URL, { cache: 'force-cache' });
+    if (!response.ok) throw new Error('Could not download the Ghostscript engine (HTTP ' + response.status + ').');
+    const wasmBinary = await response.arrayBuffer();
+    if (!wasmBinary.byteLength) throw new Error('The Ghostscript WebAssembly engine downloaded empty.');
 
-    self.postMessage({
-      type: 'progress',
-      message: mode === 'print'
-        ? 'Applying lossless PDF optimization…'
-        : 'Recompressing embedded images while keeping text and page content…'
-    });
+    postProgress('Preparing Ghostscript…');
+    self.Module = {
+      wasmBinary,
+      locateFile: function(path) {
+        return path.endsWith('.wasm') ? GS_WASM_URL : path;
+      },
+      preRun: [function() {
+        self.Module.FS.writeFile('input.pdf', new Uint8Array(inputBuffer));
+      }],
+      postRun: [onGhostscriptFinished],
+      arguments: compressionArgs(mode),
+      print: function(message) {
+        if (message && engineLogs.length < 120) engineLogs.push(String(message));
+      },
+      printErr: function(message) {
+        if (message && engineLogs.length < 120) engineLogs.push(String(message));
+      },
+      onAbort: function(reason) {
+        fail('Ghostscript stopped unexpectedly: ' + String(reason));
+      },
+      onRuntimeInitialized: function() {
+        postProgress(mode === 'print'
+          ? 'Applying high-quality PDF optimization (image resolution retained)…'
+          : mode === 'balanced'
+            ? 'Compressing images at balanced quality while retaining text…'
+            : 'Applying stronger image compression while retaining text…');
+      },
+      totalDependencies: 0,
+      noExitRuntime: 0
+    };
 
-    let output;
-    if (mode === 'print') {
-      output = await toolkit.compress(input, {
-        compressionLevel: 9,
-        objectStreams: true
-      });
-    } else {
-      const quality = mode === 'balanced' ? 82 : 60;
-      output = await toolkit.raw([input], [
-        '--compress-streams=y',
-        '--decode-level=generalized',
-        '--recompress-flate',
-        '--compression-level=9',
-        '--object-streams=generate',
-        '--optimize-images',
-        '--jpeg-quality=' + quality,
-        '$in0',
-        '$out'
-      ]);
-    }
-
-    if (!(output instanceof Uint8Array) || output.byteLength === 0) {
-      throw new Error('The compression engine did not produce a valid PDF.');
-    }
-
-    self.postMessage({ type: 'progress', message: 'Verifying the compressed PDF…' });
-    const outputPages = await toolkit.pageCount(output);
-    if (outputPages !== originalPages) {
-      throw new Error('The compressed PDF did not pass the page-count check. Your original file is unchanged.');
-    }
-
-    const resultBuffer = output.buffer.slice(
-      output.byteOffset,
-      output.byteOffset + output.byteLength
-    );
-
-    self.postMessage({
-      type: 'complete',
-      buffer: resultBuffer,
-      originalSize: input.byteLength,
-      compressedSize: output.byteLength,
-      pageCount: outputPages
-    }, [resultBuffer]);
+    // Classic worker + local generated Emscripten loader; its WASM binary is pinned above.
+    importScripts('./gs-worker.js');
   } catch (error) {
-    self.postMessage({
-      type: 'error',
-      message: error && error.message
-        ? error.message
-        : 'Could not compress this PDF. The file may be damaged or unsupported.'
-    });
+    fail(error && error.message ? error.message : String(error));
   }
 });
