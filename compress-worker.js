@@ -68,6 +68,10 @@ self.addEventListener('message', async (event) => {
     if (!(buffer instanceof ArrayBuffer) || buffer.byteLength === 0) {
       throw new Error('The selected PDF could not be read. Please choose it again.');
     }
+    const maxInputBytes = 25 * 1024 * 1024;
+    if (buffer.byteLength > maxInputBytes) {
+      throw new Error('This PDF is larger than the current 25 MB browser-compression limit. Split it into smaller PDFs and try again. Your original file is unchanged.');
+    }
     if (!['print', 'balanced', 'smallest'].includes(mode)) {
       throw new Error('Choose a valid compression level.');
     }
