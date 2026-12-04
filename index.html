@@ -156,6 +156,11 @@ function showCompressionResults(originalSize,compressedSize,pageCount){
 async function runCompression(){
   if(!chosen[0]){error('Choose one PDF file first.');return;}
   var file=chosen[0],mode=val('compressMode')||'print';
+  var maxCompressionBytes=25*1024*1024;
+  if(file.size>maxCompressionBytes){
+    error('This PDF is '+size(file.size)+'. The current browser compression engine is limited to 25 MB per file to prevent WebAssembly memory exhaustion. Your original PDF is unchanged. Please use a smaller PDF or split the document before compressing.');
+    return;
+  }
   compressResults.hidden=true;
   compressResults.replaceChildren();
   compressionBytes=null;
@@ -181,8 +186,8 @@ async function runCompression(){
       if(modeControl)modeControl.disabled=false;
       run.disabled=false;
       run.textContent=cfg.compress.action;
-      error('This PDF is taking too long to process. Please try again with a smaller PDF or a more stable internet connection. Your original file has not been changed.');
-    },300000);
+      error('Compression did not finish within 2 minutes. The worker was stopped to protect your browser. Try a smaller PDF or split this document into smaller files. Your original PDF is unchanged.');
+    },120000);
     worker.onmessage=function(event){
       if(compressionWorker!==worker)return;
       var data=event.data||{};
